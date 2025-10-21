@@ -1,7 +1,7 @@
 import sys
 import traceback
 import os
-from model_trainer import train_models
+from train_model.model_trainer import train_models
 
 def main():
     print("Starting PSO model pre-training...")

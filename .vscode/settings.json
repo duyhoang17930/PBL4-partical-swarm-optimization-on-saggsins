@@ -1,0 +1,9 @@
+{
+    "python.analysis.extraPaths": [
+        "./core",
+        "./train_model",
+        "./data",
+        "./visualization",
+        "./server",
+    ]
+}

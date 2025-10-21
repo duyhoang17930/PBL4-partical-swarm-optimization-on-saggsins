@@ -1,9 +1,12 @@
 {
-  "route": [],
-  "delay": 0.0,
-  "energy": 0.0,
-  "start_idx": 5,
-  "end_idx": 33,
-  "timestamp": "20:32:35",
-  "request_id": 1760535155633
+  "route": [
+    3,
+    36
+  ],
+  "start_idx": 3,
+  "end_idx": 36,
+  "delay": 1.8,
+  "energy": 277.5,
+  "timestamp": "2025-10-21T18:15:40.440454Z",
+  "request_id": 1761070540440
 }

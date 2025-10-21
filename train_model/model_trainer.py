@@ -3,8 +3,8 @@ import os
 from datetime import datetime
 
 import numpy as np
-from sagsins import SAGSINsSim
-from app_logic import RoutingLogic
+from server.sagsins import SAGSINsSim  # type: ignore
+from core.app_logic import RoutingLogic
 
 class ModelTrainer:
     def __init__(self):

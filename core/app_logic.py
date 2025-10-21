@@ -1,5 +1,5 @@
 import numpy as np
-from policy_pso import PolicyPSO  
+from core.policy_pso import PolicyPSO  
 
 class RoutingLogic:
     def __init__(self, sim):
@@ -67,7 +67,7 @@ class RoutingLogic:
             "availability_percent": 1.0        # nhân dần
         }
 
-        from functions import sph2cart
+        from core.functions import sph2cart
     
         def compute_euclidean_distance(node1_idx, node2_idx):
             layer1 = self.sim.node_layer_indices[node1_idx] 
@@ -139,8 +139,8 @@ class RoutingLogic:
 
             if hop_count > 5:
             # Thêm penalty vào metrics
-                metrics["delay_ms"] += hop_count * 115  # Penalty cho mỗi hop thừa
-                metrics["energy_consumption"] += hop_count * 112
+                metrics["delay_ms"] += hop_count * 50  # Penalty cho mỗi hop thừa
+                metrics["energy_consumption"] += hop_count * 50
 
             # --- Cộng dồn tất cả đặc trưng ---
             metrics["distance_normalized"] += edge_feat["distance_normalized"]
@@ -240,7 +240,7 @@ class RoutingLogic:
         # THÊM: Tính khoảng cách Euclidean trực tiếp đến đích cho tất cả nodes
         def compute_euclidean_distance(node1_idx, node2_idx):
             """Tính khoảng cách Euclidean giữa 2 nodes"""
-            from functions import sph2cart
+            from core.functions import sph2cart
             
             # Lấy thông tin layer và tọa độ
             layer1 = self.sim.node_layer_indices[node1_idx] 
@@ -367,10 +367,13 @@ class RoutingLogic:
             v = route[i + 1]
             edge = edges.get((u, v)) or edges.get((v, u))
             if edge:
-                total_delay += edge.get("delay_ms", 0.0)
-                total_energy += edge.get("energy_consumption", 0.0)
+                d = edge.get("delay_ms", 0.0)
+                e = edge.get("energy_consumption", 0.0)
+                print(f"[DEBUG] edge {u}->{v}: delay_ms={d}, energy={e}")
+                total_delay += d
+                total_energy += e
             else:
                 print(f"[WARNING] Không tìm thấy cạnh giữa {u} và {v}")
 
-        return total_delay, total_energy
+        return total_delay/100, total_energy/10
 

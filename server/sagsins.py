@@ -1,8 +1,8 @@
 import csv
 import numpy as np
 import pandas as pd
-from node import Node
-from functions import sph2cart
+from core.node import Node
+from core.functions import sph2cart
 
 EARTH_RADIUS_KM = 6371.0
 LAYER_ALT_KM = [6400, 6300, 11000, 20000]
@@ -14,41 +14,35 @@ class SAGSINsSim:
         self.nodes = []
         self.node_layer_indices = []
         self.points_per_layer = [0, 0, 0, 0]  # sea, ground, uav, space
-        layer_nodes = [set() for _ in range(4)] 
+        layer_names = ["sea", "ground", "uav", "space"]
+        # layer_nodes = [set() for _ in range(4)] 
 
-        with open("generated_routes_extended.csv", mode='r', encoding='utf-8') as file:
-            reader = csv.DictReader(file)
+        # Thay bằng đọc nodes từ file data/nodes_data.csv
+        nodes_file = "data/nodes_data.csv"
+        with open(nodes_file, mode='r', encoding='utf-8') as nf:
+            reader = csv.DictReader(nf)
             for row in reader:
-                start_node = int(row['start_node'])
-                end_node = int(row['end_node'])
-                start_layer = int(row['start_layer'])
-                end_layer = int(row['end_layer'])
+                theta = float(row['theta'])
+                phi = float(row['phi'])
+                dtheta_dt = float(row['dtheta_dt'])
+                dphi_dt = float(row['dphi_dt'])
+                color = row.get('color', 'tab:blue')
+                name = row.get('name', None)
+                layer = int(row['layer'])
 
-                layer_nodes[start_layer].add(start_node)
-                layer_nodes[end_layer].add(end_node)
+                node = Node(theta, phi, dtheta_dt, dphi_dt, color, name=name, layer=layer_names[layer])
+                self.nodes.append(node)
+                self.node_layer_indices.append(layer)
 
-        self.points_per_layer = [len(nodes) for nodes in layer_nodes]
-
-        for i, alt in enumerate(LAYER_ALT_KM):
-            r = (EARTH_RADIUS_KM + alt) / EARTH_RADIUS_KM
-            color = LAYER_COLORS[i % len(LAYER_COLORS)]
-            n = self.points_per_layer[i]
-            for k in range(n):
-                theta = 2 * np.pi * k / max(1, n)
-                u = np.random.uniform(-1, 1)
-                phi = np.arccos(u)
-                dtheta_dt = BASE_ANGULAR_SPEED[i]  # tốc độ quay khác nhau cho từng tầng
-                layer_names = ["sea", "ground", "uav", "space"]
-                name = f"{layer_names[i]}-{k + 1}"
-                self.nodes.append(Node(theta, phi, dtheta_dt, color, name=name))
-                self.node_layer_indices.append(i)
+        # tính lại points_per_layer từ dữ liệu file
+        self.points_per_layer = [sum(1 for l in self.node_layer_indices if l == i) for i in range(4)]
 
         graph, edges = self.build_graph(max_distance=5.0)
         self.graph = graph
         self.edges = edges
 
     def build_graph(self, max_distance=5.0):
-        df = pd.read_csv("generated_routes_extended.csv")
+        df = pd.read_csv("data/generated_routes_extended.csv")
         graph = {}
         edges = {}
 
@@ -77,7 +71,7 @@ class SAGSINsSim:
                     row = row.iloc[0]  # lấy dòng đầu
 
                     edge_features = {
-                        "distance_normalized": dist,  # random sinh như cũ
+                        "distance_normalized": dist,
                         "delay_ms": row["delay_ms"],
                         "energy_consumption": row["energy_consumption"],
                         "bandwidth_mbps": row["bandwidth_mbps"],
@@ -107,7 +101,7 @@ class SAGSINsSim:
     def step(self, dt):
         for node in self.nodes:
             node.theta = (node.theta + node.dtheta_dt * dt) % (2 * np.pi)
-            # phi giữ nguyên, mỗi node có phi riêng biệt
+            node.phi = np.mod(node.phi + getattr(node, "dphi_dt", 0.0) * dt, np.pi)
 
     def positions(self):
         pts = []
