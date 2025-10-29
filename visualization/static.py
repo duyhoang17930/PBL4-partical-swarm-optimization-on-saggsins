@@ -1,4 +1,4 @@
-def _setup_layout(self,scene):
+def _setup_layout(self,scene,client_id):
         """Tạo layout HTML với 1 panel bên phải, 1 panel bên trái và script di chuyển canvas/controls.
         Now includes:
         - Left panel: node list (id=node-list)
@@ -149,6 +149,24 @@ def _setup_layout(self,scene):
             .stats-box .muted {
                 margin-top: 4px;
             }
+
+            /* Route history table styling */
+            #route-history-wrap {
+                margin-top: 12px;
+                background: rgba(255,255,255,0.02);
+                border-radius: 6px;
+                padding: 8px;
+                max-height:280px;
+                overflow:auto;
+            }
+            #route-history-table th, #route-history-table td {
+                color: #fff;
+                padding: 6px 8px;
+                font-size: 12px;
+            }
+            #route-history-table tbody tr:hover {
+                background: rgba(255,255,255,0.02);
+            }
         </style>
 
         <div class="main-container">
@@ -156,6 +174,9 @@ def _setup_layout(self,scene):
                 <div class="title">MÔ PHỎNG MẠNG SAGSINS</div>
                 <div class="muted">Realtime visualization</div>
             </div>
+
+            <!-- Hidden holder for runtime client id; updated by VPython when server assigns an id -->
+            <div id="vpy-client-id" style="display:none;">""" + str(client_id) + """</div>
 
             <!-- LEFT PANEL: node list -->
             <div class="panel left-panel">
@@ -211,13 +232,47 @@ def _setup_layout(self,scene):
                     <div style="flex:1; text-align:center;"><div id="routes-found" style="font-weight:700;">0</div><div class="muted">Tuyến đã tìm</div></div>
                     <div style="flex:1; text-align:center;"><div id="avg-delay" style="font-weight:700;">--</div><div class="muted">Độ trễ TB (ms)</div></div>
                 </div>
+
+                <!-- Route history (will be updated by VPython via hidden vpy-update DIVs) -->
+                <div id="route-history-wrap" class="muted">
+                    <div class="panel-title" style="margin-top:6px;">🕘 Lịch sử định tuyến (10 gần nhất)</div>
+                    <div id="route-history" style="margin-top:8px;">
+                        <div style="font-size:12px;color:#ddd;">Không có lịch sử</div>
+                    </div>
+                </div>
             </div>
         </div>
 
         <script>
+            function getClientId(){
+                try {
+                    const el = document.getElementById('vpy-client-id');
+                    return (el && el.textContent) ? el.textContent.trim() : '';
+                } catch(e){ return ''; }
+            }
+
             // relocate canvas logic (kept)
             function relocateVPythonElements(){ const center = document.getElementById('vpython-center'); if(!center) return; const canvases = Array.from(document.querySelectorAll('canvas')); for(const c of canvases){ if(c.offsetWidth===0&&c.offsetHeight===0) continue; let container=c.closest('div')||c.parentElement; if(container && !center.contains(container)){ try{ center.appendChild(container);}catch(e){} break; } } }
             const observer = new MutationObserver(()=>relocateVPythonElements()); observer.observe(document.body,{childList:true,subtree:true}); setTimeout(relocateVPythonElements,200); setTimeout(relocateVPythonElements,800); setTimeout(relocateVPythonElements,1500);
+
+            // Helper: POST toggle to server when checkbox changed
+            (function(){
+                try {
+                    const el = document.getElementById('show-labels');
+                    if(el){
+                        el.addEventListener('change', function(evt){
+                            const checked = !!evt.target.checked;
+                            try {
+                                fetch('http://127.0.0.1:5000/toggle_labels', {
+                                    method: 'POST',
+                                    headers: {'Content-Type':'application/json'},
+                                    body: JSON.stringify({ client_id: getClientId(), show: checked })
+                                }).catch(()=>{/* silent */});
+                            } catch(err){ /* ignore */ }
+                        });
+                    }
+                } catch(err){ /* ignore */ }
+            })();
 
             // runner for vpy-update DIVs (kept)
             (function(){
@@ -232,10 +287,17 @@ def _setup_layout(self,scene):
                                 if(target==='show-route-details'){
                                     const el = document.getElementById('route-details');
                                     if(el) el.style.display = (value === '1') ? 'block' : 'none';
-                                } else {
-                                    const elem = document.getElementById(target);
-                                    if(elem){
-                                        if(isHtml){
+                                } else if(target === 'show-labels'){
+                                    // Sync the checkbox state when VPython pushes updates
+                                    try {
+                                        const cb = document.getElementById('show-labels');
+                                        const val = (value === '1' || value === 'true' || value === 'on');
+                                        if(cb) cb.checked = !!val;
+                                    } catch(err){ /* ignore */ }
+                                 } else {
+                                     const elem = document.getElementById(target);
+                                     if(elem){
+                                         if(isHtml){
                                             // Preserve selection for <select> elements to avoid losing user choice
                                             try {
                                               const tag = elem.tagName && elem.tagName.toLowerCase();
@@ -253,18 +315,18 @@ def _setup_layout(self,scene):
                                               // fallback to simple replacement on error
                                               elem.innerHTML = value;
                                             }
-                                        } else {
-                                          elem.textContent = value;
-                                        }
-                                    }
-                                }
-                                node.remove();
-                            }
-                        }
-                    }
-                });
-                updateObserver.observe(document.body,{childList:true,subtree:true});
-            })();
+                                         } else {
+                                           elem.textContent = value;
+                                         }
+                                     }
+                                 }
+                                 node.remove();
+                             }
+                         }
+                     }
+                 });
+                 updateObserver.observe(document.body,{childList:true,subtree:true});
+             })();
 
             // UI event handlers: call server endpoints directly
             document.addEventListener('click', function(e){
@@ -278,14 +340,23 @@ def _setup_layout(self,scene):
                     try {
                         fetch('http://127.0.0.1:5000/route', {
                             method:'POST', headers:{'Content-Type':'application/json'},
-                            body: JSON.stringify({start_idx: parseInt(s), end_idx: parseInt(t)})
+                            body: JSON.stringify({start_idx: parseInt(s), end_idx: parseInt(t), client_id: getClientId()})
                         }).then(r=>r.json()).then(data=>{
                             if(data && data.route){
                                 document.getElementById('route-path').textContent = (data.route.join(' → '));
-                                document.getElementById('route-delay').textContent = ((data.delay||0)*1000).toFixed(2)+' ms';
+                                document.getElementById('route-delay').textContent = ((data.delay||0).toFixed(2))+' ms';
                                 document.getElementById('route-hops').textContent = (data.route.length||0);
                                 document.getElementById('route-details').style.display='block';
                             }
+                            // Notify server to re-emit route_result to websocket clients (VPython)
+                            try {
+                                fetch('http://127.0.0.1:5000/emit_route', {
+                                    method:'POST',
+                                    headers:{'Content-Type':'application/json'},
+                                    // ask server to emit for the *current* client id read from DOM
+                                    body: JSON.stringify({ result: (data || {}), client_id: getClientId() })
+                                }).catch(()=>{/* silent */});
+                            } catch(err){/* ignore */}
                         }).catch(()=>{ alert('Không thể kết nối server /route'); });
                     } catch(err){ console.error(err); }
 
@@ -297,14 +368,22 @@ def _setup_layout(self,scene):
                             try {
                                 fetch('http://127.0.0.1:5000/route', {
                                     method:'POST', headers:{'Content-Type':'application/json'},
-                                    body: JSON.stringify({start_idx: parseInt(s2), end_idx: parseInt(t2)})
+                                    body: JSON.stringify({start_idx: parseInt(s2), end_idx: parseInt(t2), client_id: getClientId()})
                                 }).then(r=>r.json()).then(data=>{
                                     if(data && data.route){
                                         document.getElementById('route-path').textContent = (data.route.join(' → '));
-                                        document.getElementById('route-delay').textContent = ((data.delay||0)*1000).toFixed(2)+' ms';
+                                        document.getElementById('route-delay').textContent = ((data.delay||0).toFixed(2))+' ms';
                                         document.getElementById('route-hops').textContent = (data.route.length||0);
                                         document.getElementById('route-details').style.display='block';
                                     }
+                                    // also ask server to emit to WS clients
+                                    try {
+                                        fetch('http://127.0.0.1:5000/emit_route', {
+                                            method:'POST',
+                                            headers:{'Content-Type':'application/json'},
+                                            body: JSON.stringify({ result: (data || {}), client_id: getClientId() })
+                                        }).catch(()=>{/* silent */});
+                                    } catch(err){/* ignore */}
                                 }).catch(()=>{ /* silent */ });
                             } catch(err){ /* ignore */ }
                         }, 2000);
@@ -330,4 +409,4 @@ def _setup_layout(self,scene):
                 // ...existing show-labels handler ...
             });
         </script>
-        """)
+    """)

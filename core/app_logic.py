@@ -375,5 +375,5 @@ class RoutingLogic:
             else:
                 print(f"[WARNING] Không tìm thấy cạnh giữa {u} và {v}")
 
-        return total_delay/100, total_energy/10
+        return total_delay, total_energy
 
