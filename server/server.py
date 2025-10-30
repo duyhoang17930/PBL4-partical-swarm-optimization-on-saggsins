@@ -79,38 +79,49 @@ def _get_or_create_http_client_key(payload_client=None, header_client=None, remo
     return new, True
 
 # Tự động cập nhật trạng thái node theo thời gian thực
-SIM_INTERVAL = 0.04  # 40ms
+SIM_INTERVAL = 0.04  # 40ms simulation step (keeps sim smooth)
+BROADCAST_INTERVAL = 0.20  # 200ms broadcast to clients to reduce overhead
+
 def sim_update_loop():
     global streaming_active
+    last_broadcast = time.time()
     while True:
         with lock:
-            sim.step(SIM_INTERVAL * 1.5)
-            
-            # Gửi vị trí real-time đến các client đã kết nối
-            if streaming_active and connected_clients:
+            # keep sim stepping at SIM_INTERVAL
+            sim.step(SIM_INTERVAL)
+            # capture snapshot quickly while holding lock
+            need_broadcast = streaming_active and bool(connected_clients) and (time.time() - last_broadcast) >= BROADCAST_INTERVAL
+            if need_broadcast:
                 pts = sim.positions()
-                nodes = []
+                # create a compact copy while still in lock
+                nodes_snapshot = []
                 for idx, (x, y, z, color) in enumerate(pts):
-                    nodes.append({
-                        'idx': idx, 
-                        'x': x, 
-                        'y': y, 
-                        'z': z, 
-                        'color': color, 
+                    nodes_snapshot.append({
+                        'idx': idx,
+                        'x': x,
+                        'y': y,
+                        'z': z,
+                        'color': color,
                         'name': sim.nodes[idx].name,
                         'layer': getattr(sim.nodes[idx], 'layer', None)
                     })
-                
-                # Phát broadcast đến tất cả client (thêm broadcast explicitly) cùng timestamp
+                last_broadcast = time.time()
+            else:
+                nodes_snapshot = None
+
+        # Emit outside lock to avoid blocking sim step
+        if nodes_snapshot:
+            payload = {'nodes': nodes_snapshot, 'server_ts': datetime.datetime.now(datetime.timezone.utc).isoformat()}
+            try:
+                # prefer room broadcast when supported
+                socketio.emit('position_update', payload, broadcast=True)
+            except Exception:
+                # fallback to simple emit (engine may not accept broadcast flag in some transports)
                 try:
-                    socketio.emit('position_update', {'nodes': nodes, 'server_ts': datetime.datetime.now(datetime.timezone.utc).isoformat()}, broadcast=True)
+                    socketio.emit('position_update', payload)
                 except Exception:
-                    # fallback to non-broadcast emit if environment doesn't support broadcast flag
-                    try:
-                        socketio.emit('position_update', {'nodes': nodes, 'server_ts': datetime.datetime.now(datetime.timezone.utc).isoformat()})
-                    except Exception:
-                        pass
-                
+                    pass
+
         time.sleep(SIM_INTERVAL)
 
 threading.Thread(target=sim_update_loop, daemon=True).start()
@@ -211,157 +222,122 @@ def _build_result(route, start_idx, end_idx, delay, energy, client_id):
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
     }
 
-# WebSocket events
+# ------------------------------
+# WebSocket: client-emitted request_route (expects dict data)
+# ------------------------------
 @socketio.on('request_route')
-def handle_route_request(data):
+def ws_handle_route_request(data):
+    # data is a dict when emitted from client
     start_idx = data.get('start_idx') if isinstance(data, dict) else None
     end_idx = data.get('end_idx') if isinstance(data, dict) else None
-
-    # Ưu tiên lấy client_id từ data trước, sau đó đến mapping, rồi header
     client_supplied = data.get('client_id') if isinstance(data, dict) else None
     client_mapped = client_id_map.get(request.sid)
-    header_client = request.headers.get('X-Client-ID')
-
-    # Ưu tiên: payload → mapping → header
+    header_client = None  # not applicable for socket emit
     client_key = client_supplied or client_mapped or header_client
-
-    # Nếu vẫn chưa có client_key, tạo mới và gán vào mapping
     if not client_key:
         client_key = _new_client_id()
         client_id_map[request.sid] = client_key
         client_sid_map[client_key] = request.sid
         try:
             emit('client_id_assigned', {'client_id': client_key})
-            print(f"[DEBUG] Assigned new client_id {client_key} for sid {request.sid} during request handling")
+            print(f"[DEBUG] Assigned new client_id {client_key} for sid {request.sid} during WS request")
         except Exception:
             pass
 
-    print(f"[DEBUG] Received route request from client_key={client_key} (sid={request.sid}, payload={client_supplied}, mapped={client_mapped}, header={header_client}): start={start_idx}, end={end_idx}")
+    print(f"[DEBUG] WS route request from client_key={client_key}: start={start_idx}, end={end_idx}")
 
     with lock:
         try:
             edges, adjustable_edges = logic.prepare_edges()
             best_weights = trainer.get_best_weights(start_idx, end_idx)
             route = logic.route_with_policy(edges, best_weights, start_idx, end_idx)
-
-            # create stable request id for this computation
             request_id = uuid.uuid4().hex
 
             if route and len(route) >= 2:
                 delay, energy = logic.compute_metrics(route, edges)
                 result = _build_result(route, start_idx, end_idx, delay, energy, client_key)
                 result['request_id'] = request_id
-                # emit to room (client_id) and also to specific sid (best-effort)
+                # Emit to the client room so VPython receives it
                 try:
-                    socketio.emit('route_result', result, room=client_key)
+                    socketio.emit('route_response', result, room=client_key)
                 except Exception:
-                    pass
-                sid = client_sid_map.get(client_key)
-                if sid:
-                    try:
-                        socketio.emit('route_result', result, room=sid)
-                    except Exception:
-                        pass
-                emit('route_response', result)
-                # Return result so client-side emit(...) callback receives ACK payload
+                    socketio.emit('route_response', result)
                 return result
             else:
                 result = _build_result([], start_idx, end_idx, 0.0, 0.0, client_key)
                 result['request_id'] = request_id
                 try:
-                    socketio.emit('route_result', result, room=client_key)
+                    socketio.emit('route_response', result, room=client_key)
                 except Exception:
-                    pass
-                sid = client_sid_map.get(client_key)
-                if sid:
-                    try:
-                        socketio.emit('route_result', result, room=sid)
-                    except Exception:
-                        pass
-                emit('route_response', result)
+                    socketio.emit('route_response', result)
                 return result
         except Exception as e:
-            print(f"[ERROR] Exception in route request: {e}")
+            print(f"[ERROR] Exception in WS route request: {e}")
             import traceback
             traceback.print_exc()
             request_id = uuid.uuid4().hex
             result = _build_result([], start_idx, end_idx, 0.0, 0.0, client_key)
             result['request_id'] = request_id
-            # also return error dict for ACK
+            try:
+                socketio.emit('route_response', result, room=client_key)
+            except Exception:
+                socketio.emit('route_response', result)
             return {'error': str(e), **result}
 
-# HTTP endpoints: ensure they generate & return client_key if not provided
-@app.route('/route', methods=['POST'])
-def find_route():
+# ------------------------------
+# HTTP: /request_route POST -> compute route, emit route_response to client room if possible and return JSON
+# ------------------------------
+@app.route('/request_route', methods=['POST'])
+def http_request_route():
     data = request.json or {}
     start_idx = data.get('start_idx')
     end_idx = data.get('end_idx')
 
-    client_port = request.environ.get('REMOTE_PORT')
-    # Pick key (header has priority now)
-    client_key, created = _get_or_create_http_client_key(data.get('client_id'), request.headers.get('X-Client-ID'), request.remote_addr)
-    assigned_client_id = client_key if created else None
+    # Choose client id: payload -> header -> per-IP mapping
+    payload_client = data.get('client_id')
+    header_client = request.headers.get('X-Client-ID')
+    client_key, created = _get_or_create_http_client_key(payload_client, header_client, request.remote_addr)
     if created:
         print(f"[DEBUG] Created persistent client_id {client_key} for remote_addr {request.remote_addr}")
 
-    # Debug info about what the server sees from the client
-    print(f"[DEBUG] Incoming /route: payload_client={data.get('client_id')}, header_client={request.headers.get('X-Client-ID')}, remote={request.remote_addr} -> using {client_key}")
+    print(f"[DEBUG] Incoming /request_route: payload_client={payload_client}, header_client={header_client}, remote={request.remote_addr} -> using {client_key}")
 
     with lock:
         try:
             if start_idx is None or end_idx is None:
                 resp = {'error': 'Missing start_idx or end_idx', 'used_client_key': client_key}
-                if assigned_client_id:
-                    resp['assigned_client_id'] = assigned_client_id
                 return jsonify(resp), 400
             if start_idx >= len(sim.nodes) or end_idx >= len(sim.nodes):
                 resp = {'error': 'Invalid node indices', 'used_client_key': client_key}
-                if assigned_client_id:
-                    resp['assigned_client_id'] = assigned_client_id
                 return jsonify(resp), 400
 
             edges, adjustable_edges = logic.prepare_edges()
             best_weights = trainer.get_best_weights(start_idx, end_idx)
             route = logic.route_with_policy(edges, best_weights, start_idx, end_idx)
-
-            # generate request id
             request_id = uuid.uuid4().hex
 
             if not route or len(route) < 2:
                 result = _build_result([], start_idx, end_idx, 0.0, 0.0, client_key)
                 result['request_id'] = request_id
-                # try to notify via socket (if registered), and also to sid
+                # Emit to websocket clients (room) so connected VPython instances will get route_response
                 try:
-                    socketio.emit('route_result', result, room=client_key)
+                    socketio.emit('route_response', result, room=client_key)
                 except Exception:
-                    pass
-                sid = client_sid_map.get(client_key)
-                if sid:
-                    try:
-                        socketio.emit('route_result', result, room=sid)
-                    except Exception:
-                        pass
+                    socketio.emit('route_response', result)
                 resp = {**result, 'error': 'No path found', 'used_client_key': client_key}
-                if assigned_client_id:
-                    resp['assigned_client_id'] = assigned_client_id
                 return jsonify(resp)
+
             delay, energy = logic.compute_metrics(route, edges)
             result = _build_result(route, start_idx, end_idx, delay, energy, client_key)
             result['request_id'] = request_id
+            # Emit to websocket clients (room) so connected VPython instances will get route_response
             try:
-                socketio.emit('route_result', result, room=client_key)
+                socketio.emit('route_response', result, room=client_key)
             except Exception:
-                pass
-            sid = client_sid_map.get(client_key)
-            if sid:
-                try:
-                    socketio.emit('route_result', result, room=sid)
-                except Exception:
-                    pass
+                socketio.emit('route_response', result)
+
             resp = result.copy()
             resp['used_client_key'] = client_key
-            if assigned_client_id:
-                resp['assigned_client_id'] = assigned_client_id
             return jsonify(resp)
         except Exception as e:
             try:
@@ -370,8 +346,6 @@ def find_route():
             except Exception:
                 result = {'request_id': uuid.uuid4().hex}
             resp = {'success': False, 'error': str(e), **result, 'used_client_key': client_key}
-            if assigned_client_id:
-                resp['assigned_client_id'] = assigned_client_id
             return jsonify(resp), 500
 
 @app.route('/shutdown', methods=['POST'])
@@ -418,77 +392,6 @@ def get_state():
         return jsonify({'nodes': [], 'error': str(e)}), 500
     
 
-@app.route('/emit_route', methods=['POST'])
-def emit_route():
-    """Receive a route result (from browser JS) and emit 'route_result' to the specified client room/sid."""
-    data = request.json or {}
-    # Accept either envelope { "result": {...}, "client_id": "..." } or a raw result object
-    result = data.get('result') if isinstance(data.get('result'), dict) else data
-    # Try multiple candidate fields for client key so UI and client can use different names
-    client_key = (data.get('client_id') or data.get('client_key') or
-                  result.get('client_id') or result.get('used_client_key') or result.get('assigned_client_id'))
-    if not isinstance(result, dict):
-        return jsonify({'error': 'invalid payload'}), 400
-    if not client_key:
-        # helpful debug: return list of keys present
-        present = list(data.keys()) + (list(result.keys()) if isinstance(result, dict) else [])
-        msg = f"missing client_key; present_fields={present}"
-        print(f"[WARN] /emit_route: {msg}")
-        return jsonify({'error': 'missing client_key', 'present_fields': present}), 400
-
-    try:
-        # Ensure timestamp present
-        if 'timestamp' not in result:
-            result['timestamp'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-        # Ensure the emitted payload includes the intended client id so clients can filter
-        result['client_id'] = client_key
-
-        print(f"[DEBUG] /emit_route: emitting to client_key={client_key} request_id={result.get('request_id')}")
-
-        emitted = False
-        # 1) Try emit to room named by client_key
-        try:
-            socketio.emit('route_result', result, room=client_key)
-            emitted = True
-        except Exception:
-            pass
-
-        # 2) Try known mapping client_id -> sid
-        sid = client_sid_map.get(client_key)
-        if sid:
-            try:
-                socketio.emit('route_result', result, room=sid)
-                emitted = True
-                print(f"[DEBUG] /emit_route: emitted to mapped sid {sid}")
-            except Exception:
-                pass
-
-        # 3) Try to find any sid whose client_id mapping equals client_key
-        if not emitted:
-            matched_sids = [s for s, cid in client_id_map.items() if cid == client_key]
-            if matched_sids:
-                for s in matched_sids:
-                    try:
-                        socketio.emit('route_result', result, room=s)
-                        print(f"[DEBUG] /emit_route: emitted to matched sid {s}")
-                        emitted = True
-                    except Exception:
-                        pass
-
-        # 4) Fallback: emit broadcast but we log that it's a fallback (clients must filter by client_id)
-        if not emitted:
-            print(f"[WARN] /emit_route: no matching room/sid for client_key={client_key}, broadcasting as fallback")
-            try:
-                socketio.emit('route_result', result)
-                emitted = True
-            except Exception:
-                pass
-
-        return jsonify({'success': True, 'emitted': emitted}), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
-
 @app.route('/toggle_labels', methods=['POST'])
 def toggle_labels():
     """Receive a label-toggle request from the browser and emit to the VPython client (room=client_id)."""
@@ -517,4 +420,5 @@ def toggle_labels():
         return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
-    socketio.run(app, host='0.0.0.0', port=5000, debug=False)
+    # Fixed binding: explicit host and port 5000
+    socketio.run(app, host='127.0.0.1', port=5000, debug=False)
