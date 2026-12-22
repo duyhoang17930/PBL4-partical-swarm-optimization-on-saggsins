@@ -1,19 +1,31 @@
-# SAGSINS - Smart Route Optimization System
+<p align="center">
+  <img src=".github/assets/banner.svg" alt="SAGSINS Routing: particle swarms find routes across space, air and ground" width="100%">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.8%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.8+">
+  <img src="https://img.shields.io/badge/PyTorch-EE4C2C?style=flat-square&logo=pytorch&logoColor=white" alt="PyTorch">
+  <img src="https://img.shields.io/badge/Flask-SocketIO-000000?style=flat-square&logo=flask&logoColor=white" alt="Flask SocketIO">
+  <img src="https://img.shields.io/badge/Course-PBL4-CA8A04?style=flat-square" alt="Course PBL4">
+</p>
+
+<p align="center">
+  <img src="https://skillicons.dev/icons?i=py,pytorch,flask" alt="Built with py, pytorch, flask">
+</p>
 
 A comprehensive Python-based system for intelligent route optimization and network simulation using advanced machine learning techniques, including Particle Swarm Optimization (PSO) and Deep Neural Networks.
 
 ## 📋 Table of Contents
 
-- [Overview](#overview)
-- [Features](#features)
-- [Project Structure](#project-structure)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Architecture](#architecture)
-- [Configuration](#configuration)
-- [Contributing](#contributing)
-- [License](#license)
+- [Overview](#-overview)
+- [Features](#-features)
+- [Project Structure](#-project-structure)
+- [Requirements](#-requirements)
+- [Installation](#-installation)
+- [Usage](#-usage)
+- [Architecture](#%EF%B8%8F-architecture)
+- [Configuration](#%EF%B8%8F-configuration)
+- [License](#-license)
 
 ## 🎯 Overview
 
@@ -96,7 +108,8 @@ See `requirements.txt` for complete dependency list.
 ### 1. Clone or Download the Project
 
 ```bash
-cd d:\Python\PBL4
+git clone https://github.com/duyhoang17930/PBL4-partical-swarm-optimization-on-saggsins
+cd PBL4-partical-swarm-optimization-on-saggsins
 ```
 
 ### 2. Create Virtual Environment (Recommended)
